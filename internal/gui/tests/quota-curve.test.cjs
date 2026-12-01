@@ -624,6 +624,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.ok(got.title.startsWith(w.solid), got.title);
       const plainEven = got.evens[0].dash;
 
+      await page.waitForLoadState("networkidle");
       await page.goto("http://magpie.test/?view=settings&tab=general");
       const row = page.locator("#colorblindRow");
       await row.waitFor();
@@ -638,6 +639,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.waitForFunction(() => document.documentElement.dataset.colorblind === "1");
 
       // a reload takes it from boot.js
+      await page.waitForLoadState("networkidle");
       await page.goto("http://magpie.test/?view=usage");
       await page.locator(codexCurve).first().waitFor();
       for (const theme of ["light", "dark"]) {
@@ -710,6 +712,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
       // and Settings turns it off for good
       st.colorblind = true;
+      await page.waitForLoadState("networkidle");
       await page.goto("http://magpie.test/?view=settings&tab=general");
       await row.waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.dataset.colorblind), "1", "kept across reload via boot.js");
