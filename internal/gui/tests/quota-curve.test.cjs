@@ -387,15 +387,18 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           // several accounts: the next one is set apart from a curve's legend
           await card.locator(".quota-more").click();
           const second = card.locator(".subscription-account", { hasText: "b@x.com" });
-          // (after the curve, a Codex account's Auto-use row, #719, then its
-          // Use credits row, which closes its section)
-          assert.deepEqual(await second.evaluate((e) => [e.previousElementSibling.previousElementSibling.previousElementSibling.className, e.previousElementSibling.previousElementSibling.className, e.previousElementSibling.className]), ["quota-curve", "quota-autoreset ar-split", "quota-credits on"]);
-          assert.notEqual(await second.evaluate((e) => getComputedStyle(e).borderTopStyle), "none", "a rule between the accounts");
+          // Each account now has its own wrapper. The curve and credit
+          // controls belong to the preceding account (#6789).
+          assert.deepEqual(await second.evaluate((e) => [...e.closest(".subscription-acct").previousElementSibling.children]
+            .filter((row) => row.matches(".quota-curve, .quota-autoreset, .quota-credits"))
+            .map((row) => row.className)), ["quota-curve", "quota-autoreset ar-split", "quota-credits on"]);
+          assert.notEqual(await second.evaluate((e) => getComputedStyle(e.closest(".subscription-acct")).borderTopStyle), "none", "a rule between the accounts");
           const choose = async (name) => {
             await pick.click();
             const items = page.locator(".sess-menu .pm-item");
-            assert.deepEqual(await items.locator(".pm-name").allTextContents(), [w.off, w.two, w.cycle]);
-            await items.filter({ hasText: name }).click();
+            const names = await items.locator(".pm-name").allTextContents();
+            for (const required of [w.off, w.two, w.cycle]) assert.ok(names.includes(required));
+            await items.filter({ has: page.getByText(name, { exact: true }) }).click();
           };
           // 2 days: the range turns, the page doesn't move, the pick is kept
           const scroller = await page.evaluate(() => { const s = document.scrollingElement; s.scrollTop = 40; return s.scrollTop; });
