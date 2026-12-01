@@ -368,6 +368,9 @@ type Ledger struct {
 	// ProviderSpeeds: the same models on each provider they were tried
 	// on, with how the tries went (usage.ProviderSpeed)
 	ProviderSpeeds []ProviderSpeed `json:"provider_speeds"`
+	// Tier rankings cover the same time range and filters as the combined ones.
+	SpeedsByTier         []ModelSpeed    `json:"speeds_by_tier"`
+	ProviderSpeedsByTier []ProviderSpeed `json:"provider_speeds_by_tier"`
 	// SpeedMin is the fewest output tokens a request wrote to count in it
 	SpeedMin int `json:"speed_min"`
 	// BigWrite: the request that wrote the most to the cache, of the rows
@@ -572,24 +575,34 @@ func ledgerOf(p usage.Period, f usage.Filter, offset int, l usage.RequestPage) L
 	if l.ChartBy != nil {
 		out.ChartBy = sharesJSON(l.ChartBy)
 	}
-	out.Speeds = []ModelSpeed{}
 	out.SpeedMin = usage.MinRankTokens
-	for _, s := range l.Speeds {
-		name := s.Model
-		if pub != nil {
-			name = pub(name)
+	modelSpeeds := func(rows []usage.ModelSpeed) []ModelSpeed {
+		out := make([]ModelSpeed, 0, len(rows))
+		for _, s := range rows {
+			name := s.Model
+			if pub != nil {
+				name = pub(name)
+			}
+			out = append(out, ModelSpeed{ModelSpeed: s, Name: name})
 		}
-		out.Speeds = append(out.Speeds, ModelSpeed{ModelSpeed: s, Name: name})
+		return out
 	}
-	out.ProviderSpeeds = []ProviderSpeed{}
-	for _, s := range l.ProviderSpeeds {
-		name := s.Model
-		if pub != nil {
-			name = pub(name)
+	providerSpeeds := func(rows []usage.ProviderSpeed) []ProviderSpeed {
+		out := make([]ProviderSpeed, 0, len(rows))
+		for _, s := range rows {
+			name := s.Model
+			if pub != nil {
+				name = pub(name)
+			}
+			a := which(s.Provider)
+			out = append(out, ProviderSpeed{ProviderSpeed: s, Name: name, ProviderName: a.Name, Icon: a.Icon})
 		}
-		a := which(s.Provider)
-		out.ProviderSpeeds = append(out.ProviderSpeeds, ProviderSpeed{ProviderSpeed: s, Name: name, ProviderName: a.Name, Icon: a.Icon})
+		return out
 	}
+	out.Speeds = modelSpeeds(l.Speeds)
+	out.SpeedsByTier = modelSpeeds(l.SpeedsByTier)
+	out.ProviderSpeeds = providerSpeeds(l.ProviderSpeeds)
+	out.ProviderSpeedsByTier = providerSpeeds(l.ProviderSpeedsByTier)
 	for _, s := range l.Computers {
 		ls := Share{Share: s, Name: l.Names[s.ID]}
 		if s.ID != usage.ThisComputer && ls.Name == "" {

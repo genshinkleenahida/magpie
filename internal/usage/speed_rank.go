@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"unique"
+
+	"github.com/yetone/magpie/internal/provider"
 )
 
 // MinRankTokens is the fewest output tokens a request has to write to count
@@ -23,6 +25,8 @@ const MinRankTokens = 100
 // a median is within 1% of the exact one.
 type ModelSpeed struct {
 	Model string `json:"model"`
+	// Tier is the recorded speed class in a tier-specific ranking.
+	Tier string `json:"tier,omitempty"`
 	// Requests are the requests that counted: answered, streamed and timed,
 	// of MinRankTokens or more
 	Requests int `json:"requests"`
@@ -202,18 +206,49 @@ type modelHist struct {
 	Swapped  int       `json:"w,omitempty"`
 }
 
-// speedRank collects the histograms of every model on every provider,
-// keyed rankKey; a chunk keeps its own (chunkPart.speeds) and a page
-// merges those of the chunks it reads.
+// speedRank keeps one histogram per model, provider and speed tier.
+// A page merges the histograms of the chunks it reads.
 type speedRank map[string]*modelHist
 
-// rankKey is model and provider as one key of a speedRank.
-func rankKey(model, provider string) string { return model + "\x00" + provider }
+func (p *RequestPage) setSpeedRanks(s speedRank) {
+	p.Speeds, p.ProviderSpeeds = s.result(false)
+	p.SpeedsByTier, p.ProviderSpeedsByTier = s.result(true)
+}
 
-// rankOf is the model and provider of a rankKey.
-func rankOf(k string) (model, provider string) {
-	model, provider, _ = strings.Cut(k, "\x00")
-	return model, provider
+func rankKey(model, provider, tier string) string { return model + "\x00" + provider + "\x00" + tier }
+
+func rankOf(k string) (model, provider, tier string) {
+	model, rest, _ := strings.Cut(k, "\x00")
+	provider, tier, _ = strings.Cut(rest, "\x00")
+	return model, provider, tier
+}
+
+func rankedSpeedTier(r *Row) string {
+	served := strings.ToLower(strings.TrimSpace(r.TierServed))
+	sent := strings.ToLower(strings.TrimSpace(r.TierSent))
+	host, _, _ := strings.Cut(r.Host, " as ")
+	// The ChatGPT backend can echo default on an accelerated call.
+	// Anthropic's service_tier is capacity; speed is what Magpie sent.
+	if served == "auto" || served == "default" && host == provider.HostOf(provider.CodexBase) ||
+		(served == "standard" || served == "priority") && host == "api.anthropic.com" {
+		served = ""
+	}
+	switch cmp.Or(served, sent) {
+	case "standard", "default":
+		return "standard"
+	case "priority", "fast":
+		return "fast"
+	case "ultrafast":
+		return "ultrafast"
+	case "":
+		if r.Source != "log" && r.Source != SourceReported {
+			switch strings.ToLower(strings.TrimSpace(r.TierAsked)) {
+			case "", "default", "standard", "auto":
+				return "standard"
+			}
+		}
+	}
+	return "other"
 }
 
 func (s speedRank) of(key string) *modelHist {
@@ -234,7 +269,7 @@ func (s speedRank) add(r *Row) {
 	if r.IsRejected() || r.Canceled() {
 		return
 	}
-	m := s.of(rankKey(r.Model, r.Provider))
+	m := s.of(rankKey(r.Model, r.Provider, rankedSpeedTier(r)))
 	m.Tries++
 	switch {
 	case r.HandedOn || r.Failed():
@@ -256,14 +291,17 @@ func (s speedRank) add(r *Row) {
 // merge adds o's counts to s's.
 func (s speedRank) merge(o speedRank) {
 	for k, x := range o {
-		m := s.of(k)
-		m.Requests += x.Requests
-		m.Tries += x.Tries
-		m.Failed += x.Failed
-		m.Swapped += x.Swapped
-		m.Speed = m.Speed.plus(x.Speed)
-		m.TTFT = m.TTFT.plus(x.TTFT)
+		s.of(k).merge(x)
 	}
+}
+
+func (m *modelHist) merge(x *modelHist) {
+	m.Requests += x.Requests
+	m.Tries += x.Tries
+	m.Failed += x.Failed
+	m.Swapped += x.Swapped
+	m.Speed = m.Speed.plus(x.Speed)
+	m.TTFT = m.TTFT.plus(x.TTFT)
 }
 
 // plus is h with o's counts added, both in order, merged in one pass.
@@ -302,49 +340,52 @@ func (s speedRank) clip() {
 	}
 }
 
-// speedOf is m's medians as model's ModelSpeed.
-func (m *modelHist) speedOf(model string) ModelSpeed {
+func (m *modelHist) speedOf(model, tier string) ModelSpeed {
 	return ModelSpeed{
-		Model: model, Requests: m.Requests, SpeedN: m.Speed.total(),
+		Model: model, Tier: tier, Requests: m.Requests, SpeedN: m.Speed.total(),
 		TTFT: int64(m.TTFT.median() + 0.5), Speed: m.Speed.median(),
 	}
 }
 
-// result is the ranking of models, every provider's requests together,
-// the fastest first; models whose speed wasn't measured follow, the one
-// with more requests first. A model with no request that counted isn't
-// in it.
-func (s speedRank) result() []ModelSpeed {
+// result ranks the models and their providers. In combined mode it merges
+// sample histograms across tiers before calculating any median.
+func (s speedRank) result(byTier bool) ([]ModelSpeed, []ProviderSpeed) {
+	providers := s
+	if !byTier {
+		providers = make(speedRank, len(s))
+		for k, m := range s {
+			model, prov, _ := rankOf(k)
+			providers.of(rankKey(model, prov, "")).merge(m)
+		}
+	}
 	byModel := speedRank{}
-	for k, x := range s {
+	var perProvider []ProviderSpeed
+	for k, x := range providers {
+		model, prov, tier := rankOf(k)
+		// A provider that was tried and had no sample still has try
+		// counts in the combined view.
+		if !byTier || x.Requests > 0 {
+			perProvider = append(perProvider, ProviderSpeed{ModelSpeed: x.speedOf(model, tier), Provider: prov, Tries: x.Tries, Failed: x.Failed, Swapped: x.Swapped})
+		}
 		if x.Requests == 0 {
 			continue
 		}
-		model, _ := rankOf(k)
-		byModel.merge(speedRank{model: x})
+		byModel.of(rankKey(model, "", tier)).merge(x)
 	}
 	out := make([]ModelSpeed, 0, len(byModel))
-	for model, m := range byModel {
-		out = append(out, m.speedOf(model))
+	for k, m := range byModel {
+		model, _, tier := rankOf(k)
+		out = append(out, m.speedOf(model, tier))
 	}
-	slices.SortFunc(out, fasterFirst)
-	return out
-}
-
-// providers is each model on each provider it was tried on, a model's
-// fastest provider first, and the models in the order of result.
-func (s speedRank) providers() []ProviderSpeed {
-	out := make([]ProviderSpeed, 0, len(s))
-	for k, m := range s {
-		model, prov := rankOf(k)
-		out = append(out, ProviderSpeed{ModelSpeed: m.speedOf(model), Provider: prov, Tries: m.Tries, Failed: m.Failed, Swapped: m.Swapped})
+	slices.SortFunc(out, func(a, b ModelSpeed) int {
+		return cmp.Or(fasterFirst(a, b), strings.Compare(a.Tier, b.Tier))
+	})
+	place := make(map[[2]string]int, len(out))
+	for i, m := range out {
+		place[[2]string{m.Model, m.Tier}] = i + 1
 	}
-	place := map[string]int{}
-	for i, m := range s.result() {
-		place[m.Model] = i + 1
-	}
-	slices.SortFunc(out, func(a, b ProviderSpeed) int {
-		pa, pb := place[a.Model], place[b.Model]
+	slices.SortFunc(perProvider, func(a, b ProviderSpeed) int {
+		pa, pb := place[[2]string{a.Model, a.Tier}], place[[2]string{b.Model, b.Tier}]
 		switch {
 		case pa != pb:
 			// models without a counted request last
@@ -363,7 +404,7 @@ func (s speedRank) providers() []ProviderSpeed {
 		}
 		return strings.Compare(a.Provider, b.Provider)
 	})
-	return out
+	return out, perProvider
 }
 
 // fasterFirst orders a ranking: the fastest first, then the one with

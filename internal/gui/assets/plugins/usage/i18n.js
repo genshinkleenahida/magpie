@@ -2,6 +2,12 @@
 // kernel adds them to i18n.js's (magpie.strings).
 magpie.strings({
   zh: {
+    "Speed tier": "速度档位",
+    "All (combined)": "全部（合并）",
+    "Separate by tier": "按档位分开",
+    "Other / unknown": "其他／未知",
+    "Samples": "样本数",
+    "No speed samples for this tier": "此档位暂无测速样本",
     "API-equivalent cost": "API 等价金额",
     "Plan-equivalent cost": "套餐折算金额",
     "Cost basis": "计价口径",
@@ -324,6 +330,12 @@ magpie.strings({
     "Sent upstream as {to}, as the agent spoke it": "以 {to} 协议发往上游，与 agent 所用协议相同",
   },
   "zh-TW": {
+    "Speed tier": "速度檔位",
+    "All (combined)": "全部（合併）",
+    "Separate by tier": "依檔位分開",
+    "Other / unknown": "其他／未知",
+    "Samples": "樣本數",
+    "No speed samples for this tier": "此檔位暫無測速樣本",
     "API-equivalent cost": "API 等值金額",
     "Plan-equivalent cost": "方案換算金額",
     "Cost basis": "計價基準",
@@ -646,6 +658,12 @@ magpie.strings({
     "Sent upstream as {to}, as the agent spoke it": "以 {to} 協議發往上游，與 agent 所用協議相同",
   },
   ja: {
+    "Speed tier": "速度モード",
+    "All (combined)": "すべて（合算）",
+    "Separate by tier": "モード別に表示",
+    "Other / unknown": "その他／不明",
+    "Samples": "測定数",
+    "No speed samples for this tier": "このモードの測定データはありません",
     "API-equivalent cost": "API 換算額",
     "Plan-equivalent cost": "プラン換算額",
     "Cost basis": "計算方法",
@@ -968,6 +986,12 @@ magpie.strings({
     "Sent upstream as {to}, as the agent spoke it": "エージェントと同じ {to} で上流へ送信",
   },
   de: {
+    "Speed tier": "Geschwindigkeitsstufe",
+    "All (combined)": "Alle (zusammen)",
+    "Separate by tier": "Nach Stufe getrennt",
+    "Other / unknown": "Sonstige / unbekannt",
+    "Samples": "Messwerte",
+    "No speed samples for this tier": "Keine Messwerte für diese Stufe",
     "API-equivalent cost": "API-Kosten",
     "Plan-equivalent cost": "Umgerechnete Tarifkosten",
     "Cost basis": "Berechnungsgrundlage",

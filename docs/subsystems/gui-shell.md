@@ -160,6 +160,20 @@ Usage rows and aggregates use `Record.Decode` and `DecodeOf` in
 `decodeOf` in [`plugins/routing/client.js`](../../internal/gui/assets/plugins/routing/client.js); Usage
 rows use `ledDecode` in [`plugins/usage/page.js`](../../internal/gui/assets/plugins/usage/page.js).
 
+The Requests tab's Model speed table can combine calls, show one row per
+speed tier, or show only Standard, Fast, or Ultrafast. The choice applies
+to both the Models and Providers views. The ledger publishes its existing
+combined rankings alongside `speeds_by_tier` and `provider_speeds_by_tier`.
+Rankings use the same eligible requests in the selected range and filters.
+Medians combine the sample histograms across chunks and tiers before
+reading the result. In the split view, a regular gateway call with no
+acceleration is Standard. Other tiers and direct or reported calls
+without tier evidence appear as Other / unknown. A trustworthy reply
+takes precedence over the tier magpie sent, with the recorded ChatGPT
+and Anthropic metadata exceptions in
+[`rankedSpeedTier`](../../internal/usage/speed_rank.go). The provider's
+manual check is shown with its combined results.
+
 A reply's speed counts all its output tokens as the vendor's usage counts
 them, reasoning and tool-call arguments included (Archivemylife on X), from
 its first output of any kind to its end: the earlier of its first content

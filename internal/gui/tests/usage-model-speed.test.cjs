@@ -73,14 +73,14 @@ const STATE = (lang) => ({
   profiles: [], settings: { lang, theme: "light" }, fx: { rate: 7.2, at: new Date().toISOString() },
 });
 
-function server(lang) {
+function server(lang, report = ledger) {
   return async (route) => {
     const url = new URL(route.request().url());
     const json = (data) => route.fulfill({ json: data });
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:false};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
     if (url.pathname === "/api/state") return json(STATE(lang));
-    if (url.pathname === "/api/usage/requests") return json(ledger(url.searchParams.get("period")));
+    if (url.pathname === "/api/usage/requests") return json(report(url.searchParams.get("period")));
     if (url.pathname === "/api/usage/quotas") return json([]);
     if (url.pathname === "/api/relay-check") {
       checks++;
@@ -109,6 +109,77 @@ const L = {
 };
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(engine + ": model speed tiers can be compared and filtered", async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 800 }, reducedMotion: "reduce" });
+    const p = await ctx.newPage();
+    p.setDefaultTimeout(5000);
+    const errors = [];
+    p.on("pageerror", (e) => errors.push(e.message));
+    let withoutUltra = false;
+    const measured = [
+      { tier: "standard", tps: 50, ttft_ms: 900, requests: 10, tps_n: 9, model: "glm-fast", name: "GLM Fast" },
+      { tier: "fast", tps: 100, ttft_ms: 500, requests: 6, tps_n: 6, model: "glm-fast", name: "GLM Fast" },
+      { tier: "ultrafast", tps: 200, ttft_ms: 300, requests: 2, tps_n: 2, model: "glm-fast", name: "GLM Fast" },
+      { tier: "other", tps: 12, ttft_ms: 1400, requests: 3, tps_n: 3, model: "kimi-slow", name: "kimi-slow" },
+    ];
+    await p.route("**/*", server("en", (period) => {
+      const rows = measured.filter((s) => !withoutUltra || s.tier !== "ultrafast");
+      return { ...ledger(period), speeds: SPEEDS, provider_speeds: PROV,
+        speeds_by_tier: rows, provider_speeds_by_tier: rows.map((s) => ({
+          ...s, provider: "relay9", provider_name: "Relay Nine", tries: s.requests + 1, failed: 1,
+        })) };
+    }));
+    await p.goto("http://magpie.test/?view=usage");
+    const requests = p.locator(":is(#usageTab .opt, .nav-s):visible").nth(1);
+    await requests.click();
+    const card = p.locator("#ledSpeed");
+    const pick = card.locator(".led-spd-tier-pick");
+    await pick.waitFor();
+    assert.match(await pick.textContent(), /All \(combined\)/);
+    const rows = card.locator("tbody tr");
+    assert.equal(await rows.count(), 3);
+    const select = async (name, byKey = false) => {
+      if (byKey) await pick.press("Enter"); else await pick.click();
+      const item = p.getByRole("menuitemradio", { name, exact: true });
+      if (byKey) await item.press("Enter"); else await item.click();
+      assert.match(await pick.textContent(), new RegExp(name.replace(/[()]/g, ".")));
+    };
+    await select("Separate by tier", true);
+    assert.equal(await pick.evaluate((b) => document.activeElement === b), true);
+    assert.deepEqual(await card.locator("tbody .led-spd-tier").allTextContents(), ["Ultrafast", "Fast", "Standard speed", "Other / unknown"]);
+    assert.match(await rows.first().textContent(), /200 tok\/s/);
+    assert.equal(await rows.first().locator("td").last().textContent(), "2");
+    const firstToken = card.getByRole("button", { name: "First token", exact: true });
+    await firstToken.click();
+    await select("Standard speed");
+    assert.equal(await rows.count(), 1);
+    assert.match(await rows.first().textContent(), /50 tok\/s/);
+    assert.equal(await firstToken.locator("..").getAttribute("aria-sort"), "ascending");
+    await select("Fast");
+    assert.match(await rows.first().textContent(), /100 tok\/s/);
+    await select("Ultrafast");
+    assert.match(await rows.first().textContent(), /200 tok\/s/);
+    await card.locator(".led-spd-by .opt").nth(1).click();
+    assert.equal(await rows.count(), 1);
+    assert.match(await rows.first().locator("td.nm").textContent(), /Relay Nine/);
+    assert.equal(await card.getByRole("columnheader", { name: "Samples" }).count(), 1);
+    assert.equal(await card.locator(".led-spd-check").count(), 0);
+    assert.equal(await card.evaluate((e) => e.scrollWidth <= e.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1), true);
+    withoutUltra = true;
+    await p.waitForLoadState("networkidle");
+    await p.reload();
+    await requests.click();
+    await card.getByText("No speed samples for this tier").waitFor();
+    assert.match(await pick.textContent(), /Ultrafast/);
+    await select("All (combined)");
+    assert.equal(await rows.count(), 3);
+    assert.ok(await card.locator(".led-spd-check").first().isVisible());
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  });
+
   test(engine + ": the model speed ranking", async (t) => {
     assert(["chromium", "webkit"].includes(engine), "BROWSER must be chromium or webkit");
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));

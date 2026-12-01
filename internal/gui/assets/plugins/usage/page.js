@@ -2799,6 +2799,14 @@ let ledSpeedSort = { key: "tps", dir: -1 };
 // answers with another model), kept as left
 let ledSpeedBy = "model";
 try { ledSpeedBy = localStorage.getItem("magpie.ledSpeedBy") === "provider" ? "provider" : "model"; } catch {}
+const LED_TIER_NAMES = {
+  all: "All (combined)", split: "Separate by tier", standard: "Standard speed",
+  fast: "Fast", ultrafast: "Ultrafast", other: "Other / unknown",
+};
+const LED_TIER_CHOICES = ["all", "split", "standard", "fast", "ultrafast"];
+let ledSpeedTier = kept("ledSpeedTier", "all");
+if (!LED_TIER_CHOICES.includes(ledSpeedTier)) ledSpeedTier = "all";
+const LED_SAMPLE_COL = { key: "requests", label: "Samples", dir: -1 };
 const LED_SPEED_COLS = [
   { key: "name", label: "Model", dir: 1 },
   { key: "tps", label: "Speed", dir: -1 },
@@ -2829,8 +2837,7 @@ const ledCheckShare = (x, key) => {
 };
 let ledSpeedLast;
 window.addEventListener("magpie-relay-checked", () => { if (ledSpeedLast && $("#ledSpeed")) drawLedSpeed(ledSpeedLast); });
-function ledSpeedOrder(list) {
-  const { key, dir } = ledSpeedSort;
+function ledSpeedOrder(list, { key, dir }) {
   const nm = (x) => (x.name || x.model) + (x.provider_name ? "\u0000" + x.provider_name : "");
   return [...list].sort((a, b) => {
     // a model with nothing measured goes last, whichever way it is sorted
@@ -2850,20 +2857,31 @@ function ledSpeedOrder(list) {
       if ((x < 0) !== (y < 0)) return x < 0 ? 1 : -1;
       if (x !== y) return dir * (x - y);
     } else if ((a[key] || 0) !== (b[key] || 0)) return dir * ((a[key] || 0) - (b[key] || 0));
-    return (b.requests ?? b.tries) - (a.requests ?? a.tries) || nm(a).localeCompare(nm(b));
+    return (b.requests ?? b.tries) - (a.requests ?? a.tries) || nm(a).localeCompare(nm(b)) ||
+      (a.tier || "").localeCompare(b.tier || "");
   });
 }
 function drawLedSpeed(l) {
   const box = $("#ledSpeed");
   ledSpeedLast = l;
   const byProv = ledSpeedBy === "provider";
-  const checks = byProv ? ledChecks() : {};
-  const list = ((byProv ? l.provider_speeds : l.speeds) || []).map((x) => byProv ? { ...x, check: checks[x.provider + "\u0000" + x.model] } : x);
-  box.hidden = !(l.speeds?.length || l.provider_speeds?.length);
+  const tiered = ledSpeedTier !== "all";
+  const canCheck = byProv && !tiered;
+  const combined = byProv ? l.provider_speeds : l.speeds;
+  const separate = byProv ? l.provider_speeds_by_tier : l.speeds_by_tier;
+  let list = (tiered ? separate : combined) || [];
+  if (canCheck) {
+    const checks = ledChecks();
+    list = list.map((x) => ({ ...x, check: checks[x.provider + "\u0000" + x.model] }));
+  }
+  if (tiered && ledSpeedTier !== "split") list = list.filter((x) => x.tier === ledSpeedTier);
+  box.hidden = !tiered && !(l.speeds?.length || l.provider_speeds?.length);
+  if (box.querySelector(".led-spd-tier-pick.open")) closeProtoMenu();
   box.replaceChildren();
   if (box.hidden) return;
   const head = el("div", "led-bar");
   const title = el("b", "led-spd-t", t("Model speed"));
+  title.id = "ledSpeedTitle";
   title.title = t("Medians of the answered requests that wrote {n} tokens or more", { n: l.speed_min || 100 });
   const by = sessSegs([["model", "Models"], ["provider", "Providers"]], ledSpeedBy, (to) => {
     ledSpeedBy = to;
@@ -2873,43 +2891,68 @@ function drawLedSpeed(l) {
     $("#ledSpeed .segs .opt.on")?.focus({ preventScroll: true });
   });
   by.classList.add("led-spd-by");
-  head.append(title, el("span", "grow"), by);
+  const tier = el("button", "sess-pick led-spd-tier-pick");
+  tier.type = "button";
+  menuOf(tier);
+  const tierName = t(LED_TIER_NAMES[ledSpeedTier]);
+  tier.setAttribute("aria-label", t("Speed tier") + " · " + tierName);
+  tier.append(el("span", "", tierName), svg(CHEV, 11, 1.6));
+  tier.onclick = () => {
+    if (tier.classList.contains("open")) return closeProtoMenu();
+    const choices = LED_TIER_CHOICES.map((v) => ({ v, name: LED_TIER_NAMES[v], note: "" }));
+    openProtoMenu(tier, choices, ledSpeedTier, (to) => {
+      ledSpeedTier = to;
+      keep("ledSpeedTier", to);
+      drawLedSpeed(l);
+      box.querySelector(".led-spd-tier-pick")?.focus(NO_SCROLL);
+    }, "Speed tier", "sess-menu", "right");
+  };
+  head.append(title, el("span", "grow"), by, tier);
   // Other model shows once a reply named another model than the one asked
   // for, and Answers and Tool calls once a provider was checked; nothing
   // to say before
   const checked = list.some((x) => x.check);
-  const cols = byProv ? LED_PROV_COLS.filter((c) => (c.key !== "swapped" || list.some((x) => x.swapped)) && (!["right", "tools"].includes(c.key) || checked)) : LED_SPEED_COLS;
-  if (!cols.some((c) => c.key === ledSpeedSort.key)) ledSpeedSort = { key: "tps", dir: -1 };
+  let cols = byProv ? LED_PROV_COLS.filter((c) => (c.key !== "swapped" || list.some((x) => x.swapped)) && (!["right", "tools"].includes(c.key) || checked)) : LED_SPEED_COLS;
+  if (tiered) cols = cols.flatMap((c) => c.key === "requests" ? LED_SAMPLE_COL : c.key === "tries" ? [LED_SAMPLE_COL, c] : c);
+  const sort = cols.some((c) => c.key === ledSpeedSort.key) ? ledSpeedSort : { key: "tps", dir: -1 };
   const table = el("table", "led-spd" + (byProv ? " by-prov" : ""));
+  table.setAttribute("aria-labelledby", title.id);
   const hr = el("tr");
   for (const c of cols) {
     const th = el("th", c.key === "name" ? "nm" : "n");
-    const on = ledSpeedSort.key === c.key;
-    th.setAttribute("aria-sort", on ? (ledSpeedSort.dir > 0 ? "ascending" : "descending") : "none");
+    th.scope = "col";
+    const on = sort.key === c.key;
+    th.setAttribute("aria-sort", on ? (sort.dir > 0 ? "ascending" : "descending") : "none");
     const b = el("button", "led-spd-h" + (on ? " on" : ""), t(c.label));
     b.type = "button";
+    b.setAttribute("aria-label", b.textContent);
     if (c.key === "fail") b.title = t("Tries that failed, those handed on to another provider too");
     if (c.key === "swapped") b.title = t("Replies that named another model than the one asked for");
     if (c.key === "right") b.title = t("Right answers in the last check of the model on this provider");
     if (c.key === "tools") b.title = t("Right tool calls in the last check of the model on this provider");
     b.onclick = () => {
-      ledSpeedSort = on ? { key: c.key, dir: -ledSpeedSort.dir } : { key: c.key, dir: c.dir };
+      ledSpeedSort = on ? { key: c.key, dir: -sort.dir } : { key: c.key, dir: c.dir };
       drawLedSpeed(l);
       $("#ledSpeed .led-spd-h.on")?.focus({ preventScroll: true });
     };
     th.append(b);
     hr.append(th);
   }
-  if (byProv) hr.append(el("th", "act"));
+  if (canCheck) hr.append(el("th", "act"));
   const thead = el("thead");
   thead.append(hr);
   const body = el("tbody");
-  for (const x of ledSpeedOrder(list)) {
+  for (const x of ledSpeedOrder(list, sort)) {
     const tr = el("tr");
     const name = el("td", "nm", x.name || x.model);
     name.title = x.name || x.model;
     if (byProv) {
       const sub = el("div", "led-spd-prov", x.provider_name || x.provider);
+      name.title += " · " + sub.textContent;
+      name.append(sub);
+    }
+    if (ledSpeedTier === "split") {
+      const sub = el("div", "led-spd-prov led-spd-tier", t(LED_TIER_NAMES[x.tier] || LED_TIER_NAMES.other));
       name.title += " · " + sub.textContent;
       name.append(sub);
     }
@@ -2924,6 +2967,7 @@ function drawLedSpeed(l) {
     const f = ledFail(x);
     const fail = el("td", "n" + (x.failed ? "" : " faint"), x.failed ? (f < 0.001 ? "<0.1%" : (f * 100).toFixed(f < 0.1 ? 1 : 0) + "%") : "0");
     fail.title = t("{n} of {m} failed", { n: ledNum(x.failed || 0), m: ledNum(x.tries) });
+    if (tiered) tr.append(el("td", "n", ledNum(x.requests)));
     tr.append(el("td", "n", ledNum(x.tries)), fail);
     if (cols.some((c) => c.key === "swapped")) {
       const sw = el("td", "n" + (x.swapped ? "" : " faint"), ledNum(x.swapped || 0));
@@ -2935,6 +2979,10 @@ function drawLedSpeed(l) {
       const td = el("td", "n" + (!of ? " faint" : n < of ? " off" : ""), of ? n + "/" + of : "—");
       if (of) td.title = t("{n} of {m} right, checked {when}", { n, m: of, when: ago(c.at) });
       tr.append(td);
+    }
+    if (!canCheck) {
+      body.append(tr);
+      continue;
     }
     // a check of this model on this provider: a few small real calls, made
     // only on the press (relaycheck.js)
@@ -2948,6 +2996,13 @@ function drawLedSpeed(l) {
     };
     act.append(go);
     tr.append(act);
+    body.append(tr);
+  }
+  if (tiered && !list.length) {
+    const tr = el("tr");
+    const note = el("td", "faint", t("No speed samples for this tier"));
+    note.colSpan = cols.length;
+    tr.append(note);
     body.append(tr);
   }
   table.append(thead, body);

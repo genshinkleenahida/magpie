@@ -24,7 +24,7 @@ func TestLedgerSendsTheModelSpeedRanking(t *testing.T) {
 	}
 	now := time.Now()
 	for i := range 3 {
-		usage.Append(usage.Record{Time: now.Add(-time.Duration(i+1) * time.Minute), Agent: "codex", Provider: "openai", Model: "gpt-5.5", Status: 200, Input: 10, Output: 500, TTFT: 2000, Millis: 12000})
+		usage.Append(usage.Record{Time: now.Add(-time.Duration(i+1) * time.Minute), Agent: "codex", Provider: "openai", Model: "gpt-5.5", Status: 200, Input: 10, Output: 500, TTFT: 2000, Millis: 12000, TierSent: []string{"default", "priority", "ultrafast"}[i]})
 	}
 	usage.Append(usage.Record{Time: now.Add(-10 * time.Minute), Agent: "codex", Provider: "openai", Model: "gpt-5.5", Status: 500, Error: "boom", Output: 500, TTFT: 100, Millis: 200})
 	l := LedgerPage(usage.All, usage.Filter{}, 0, 100)
@@ -37,7 +37,7 @@ func TestLedgerSendsTheModelSpeedRanking(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 	b, _ := json.Marshal(l)
-	for _, k := range []string{`"speeds":[{`, `"tps":`, `"ttft_ms":`, `"requests":3`, `"speed_min":100`} {
+	for _, k := range []string{`"speeds":[{`, `"speeds_by_tier":[{`, `"provider_speeds_by_tier":[{`, `"tier":"fast"`, `"tier":"ultrafast"`, `"tier":"standard"`, `"tps":`, `"ttft_ms":`, `"requests":3`, `"speed_min":100`} {
 		if !strings.Contains(string(b), k) {
 			t.Fatalf("the page lacks %s", k)
 		}

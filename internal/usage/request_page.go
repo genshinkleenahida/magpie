@@ -74,6 +74,9 @@ type RequestPage struct {
 	// ProviderSpeeds are the same rows' models on each provider they were
 	// tried on: speed, first token, and how the tries went (speed_rank.go)
 	ProviderSpeeds []ProviderSpeed
+	// Tier rankings use the same request scope as the combined rankings.
+	SpeedsByTier         []ModelSpeed
+	ProviderSpeedsByTier []ProviderSpeed
 	// Heat is the rows by day, as the chart's filter keeps them: only for
 	// the heatmap's own period (HeatmapOf)
 	Heat *Heatmap
@@ -2822,7 +2825,7 @@ func buildRequestBlocksIn(p Period, f Filter, offset, limit int, now time.Time, 
 	slices.Sort(out.Purposes)
 	out.CallerKeys = callerGroups(callers)
 	out.Accounts = callerGroups(accounts)
-	out.Speeds, out.ProviderSpeeds = speeds.result(), speeds.providers()
+	out.setSpeedRanks(speeds)
 	for _, d := range Dimensions {
 		out.By[d] = sharesOf(groups[d])
 	}
@@ -2958,7 +2961,7 @@ func pageFromLedgerAt(p Period, f Filter, offset, limit int, all Ledgered, now t
 	if f.picksMCP() {
 		out.Tools = tools.list(toolsEnd(p.Until(now), now), f.Day != "")
 	}
-	out.Speeds, out.ProviderSpeeds = speeds.result(), speeds.providers()
+	out.setSpeedRanks(speeds)
 	chartRows := l.Rows
 	if f.Day != "" {
 		chartFilter := f

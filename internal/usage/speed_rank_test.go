@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"math/rand/v2"
+	"os"
 	"reflect"
 	"testing"
 	"time"
@@ -15,6 +16,100 @@ import (
 // slow gpt really is). Both ways the page is built rank the same.
 // offBin is true when got is more than 1.5% from want, the histogram's bins.
 func offBin(got, want float64) bool { return math.Abs(got-want) > want*0.015 }
+
+func TestRankedSpeedTierUsesRecordedService(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		host, source        string
+		asked, sent, served string
+		want                string
+	}{
+		{name: "ordinary gateway", want: "standard"},
+		{name: "OpenAI confirmed default", sent: "priority", served: "default", want: "standard"},
+		{name: "OpenAI confirmed Fast", sent: "default", served: "FAST", want: "fast"},
+		{name: "Ultrafast downgraded", asked: "ultrafast", sent: "priority", want: "fast"},
+		{name: "ChatGPT legacy default", host: "chatgpt.com as sample@example.test", sent: "ultrafast", served: "default", want: "ultrafast"},
+		{name: "ChatGPT automatic reply", host: "chatgpt.com", sent: "priority", served: "auto", want: "fast"},
+		{name: "Anthropic fast on standard capacity", host: "api.anthropic.com", sent: "fast", served: "standard", want: "fast"},
+		{name: "Anthropic priority capacity", host: "api.anthropic.com", served: "priority", want: "standard"},
+		{name: "only asked", asked: "ultrafast", want: "other"},
+		{name: "Flex", sent: "priority", served: "flex", want: "other"},
+		{name: "no tier in direct log", source: "log", want: "other"},
+		{name: "no tier in report", source: SourceReported, want: "other"},
+		{name: "reported known tier", source: SourceReported, served: "ultrafast", want: "ultrafast"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := Row{Record: Record{Host: tc.host, Source: tc.source, TierAsked: tc.asked, TierSent: tc.sent, TierServed: tc.served}, Source: tc.source}
+			if got := rankedSpeedTier(&r); got != tc.want {
+				t.Fatalf("ranked tier %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestModelSpeedTiersAcrossPagesAndAfterRestart(t *testing.T) {
+	now, _, paired, restart := pageHistory(t)
+	for i, tc := range []struct {
+		age  time.Duration
+		prov string
+		tier string
+		ttft int64
+		ms   int64
+	}{
+		{24 * time.Hour * 35, "a", "", 1000, 16000},
+		{24 * time.Hour * 24, "b", "", 2000, 17000},
+		{24 * time.Hour * 15, "a", "priority", 1500, 7500},
+		{24 * time.Hour * 9, "b", "", 3000, 18000},
+		{24 * time.Hour * 4, "a", "flex", 3500, 12071},
+		{time.Minute, "a", "ultrafast", 500, 3500},
+	} {
+		Append(Record{Time: now.Add(-tc.age), Agent: "codex", Provider: tc.prov, Model: "speed-test-model",
+			Input: 100 + i, Output: 600, TTFT: tc.ttft, Millis: tc.ms, Status: 200, TierSent: tc.tier})
+	}
+	f := Filter{Model: "speed-test-model"}
+	cold := QueryPage(All, f, 0, 1)
+	if len(cold.Rows) != 1 || cold.Total != 6 || len(cold.Speeds) != 1 || len(cold.SpeedsByTier) != 4 || len(cold.ProviderSpeedsByTier) != 5 {
+		t.Fatalf("cold: rows %d/%d, combined %+v, model tiers %+v, provider tiers %+v",
+			len(cold.Rows), cold.Total, cold.Speeds, cold.SpeedsByTier, cold.ProviderSpeedsByTier)
+	}
+	if got := cold.Speeds[0]; got.Tier != "" || got.Requests != 6 || offBin(got.Speed, 55) || offBin(float64(got.TTFT), 1750) {
+		t.Fatalf("combined median over all six requests: %+v", got)
+	}
+	type measure struct {
+		count     int
+		tps, ttft float64
+	}
+	byTier := map[string]measure{"standard": {3, 40, 2000}, "fast": {1, 100, 1500}, "ultrafast": {1, 200, 500}, "other": {1, 70, 3500}}
+	for _, got := range cold.SpeedsByTier {
+		want := byTier[got.Tier]
+		if got.Requests != want.count || got.SpeedN != want.count || offBin(got.Speed, want.tps) || offBin(float64(got.TTFT), want.ttft) {
+			t.Fatalf("%s: %+v, want %+v", got.Tier, got, want)
+		}
+	}
+	same := func(name string, p RequestPage) {
+		t.Helper()
+		if !reflect.DeepEqual(p.Speeds, cold.Speeds) || !reflect.DeepEqual(p.ProviderSpeeds, cold.ProviderSpeeds) ||
+			!reflect.DeepEqual(p.SpeedsByTier, cold.SpeedsByTier) || !reflect.DeepEqual(p.ProviderSpeedsByTier, cold.ProviderSpeedsByTier) {
+			t.Fatalf("%s: speed rankings differ: %+v / %+v", name, p.SpeedsByTier, p.ProviderSpeedsByTier)
+		}
+	}
+	if _, err := os.Stat(pageDiskPath()); err != nil {
+		t.Fatal(err)
+	}
+	coldPairings := (*paired)[len(*paired)-1]
+	restart()
+	same("from disk", QueryPage(All, f, 0, 1))
+	if n := (*paired)[len(*paired)-1]; n >= coldPairings {
+		t.Fatalf("restarted page paired %d chunks, cold page paired %d", n, coldPairings)
+	}
+	same("another page", QueryPage(All, f, 4, 1))
+	f.PlanCost = true
+	same("plan cost", QueryPage(All, f, 3, 2))
+	f.PlanCost, f.Provider = false, "b"
+	if got := QueryPage(All, f, 0, 1).SpeedsByTier; len(got) != 1 || got[0].Tier != "standard" || got[0].Requests != 2 {
+		t.Fatalf("provider filter: %+v", got)
+	}
+}
 
 func TestModelSpeedRankIsTheMedianOfFairRequests(t *testing.T) {
 	pageHome(t)
@@ -94,7 +189,7 @@ func TestModelSpeedRankAtTheLargestLedger(t *testing.T) {
 		row.TTFT = int64(500 + i%1000)
 		rank.add(&row)
 	}
-	got := rank.result()
+	got, _ := rank.result(false)
 	if len(got) != 1 || got[0].Requests != 1_000_000 || got[0].TTFT < 970 || got[0].TTFT > 1030 {
 		t.Fatalf("%+v", got)
 	}
@@ -114,7 +209,7 @@ func TestModelSpeedRankMergesAndSurvivesTheFile(t *testing.T) {
 	part := addCells(&chunkPart{speeds: a}, &chunkPart{speeds: b})
 	disk := pageDiskPart(pageDiskEntry{Speeds: part.speeds})
 	for name, rank := range map[string]speedRank{"merged": part.speeds, "file": disk.speeds} {
-		got := rank.result()
+		got, _ := rank.result(false)
 		if len(got) != 1 || got[0].Requests != 3 || got[0].SpeedN != 3 || offBin(got[0].Speed, 50) || offBin(float64(got[0].TTFT), 2000) {
 			t.Fatalf("%s: %+v", name, got)
 		}
@@ -197,7 +292,7 @@ func TestModelSpeedRankByProvider(t *testing.T) {
 	part := addCells(&chunkPart{speeds: a}, &chunkPart{speeds: b})
 	disk := pageDiskPart(pageDiskEntry{Speeds: part.speeds})
 	for name, rank := range map[string]speedRank{"merged": part.speeds, "file": disk.speeds} {
-		if got := rank.providers(); len(got) != 1 || got[0].Tries != 2 || got[0].Failed != 1 || got[0].Swapped != 1 || got[0].Requests != 1 {
+		if _, got := rank.result(false); len(got) != 1 || got[0].Tries != 2 || got[0].Failed != 1 || got[0].Swapped != 1 || got[0].Requests != 1 {
 			t.Fatalf("%s: %+v", name, got)
 		}
 	}
