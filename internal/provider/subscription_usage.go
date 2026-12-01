@@ -144,6 +144,9 @@ type QuotaWindow struct {
 	// through ReckonHolds, magpie quota --json and /v1/magpie/quotas
 	// (#2333); nil where that can't be told honestly.
 	Holds *WindowHolds `json:"holds,omitempty"`
+	// UsageCost is the subtotal of recorded calls in this actual window,
+	// added by the desktop Usage report.
+	UsageCost *WindowUsageCost `json:"usageCost,omitempty"`
 	// HoldsWhy is, where Holds is nil on a window of an account's own card
 	// that runs out and starts again, why its whole isn't told (#2045):
 	// HoldsLow, HoldsNoClock, HoldsBeforeLog, HoldsNoneRouted or
@@ -190,6 +193,21 @@ type QuotaWindow struct {
 	// quota history keeps no line for it (#4825). The card still tells
 	// the row's text and routing still sets it aside.
 	noShare bool
+}
+
+type WindowUsageCost struct {
+	From    time.Time   `json:"from"`
+	To      time.Time   `json:"to"`
+	Window  string      `json:"window"`
+	Partial bool        `json:"partial,omitempty"`
+	API     WindowMoney `json:"api"`
+	Plan    WindowMoney `json:"plan"`
+}
+
+type WindowMoney struct {
+	Cost     float64 `json:"cost"`
+	Priced   int     `json:"priced"`
+	Unpriced int     `json:"unpriced"`
 }
 
 // SubscriptionQuota is provider-reported allowance usage. This is separate

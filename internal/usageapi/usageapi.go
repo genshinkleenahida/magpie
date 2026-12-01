@@ -89,6 +89,10 @@ func PageIn(p usage.Period, zone *time.Location) Usage {
 	return stateOf(usage.SummarizeTopIn(p, PageSessions, zone))
 }
 
+func PlanPageIn(p usage.Period, zone *time.Location) Usage {
+	return stateOf(usage.SummarizePlanIn(p, PageSessions, zone))
+}
+
 // ZoneOf is the reader's time zone, which the Usage page names in ?tz= (its
 // browser's IANA name, as Intl gives it) for its days and hours to be the
 // reader's: magpie web may be read from another zone than the computer's

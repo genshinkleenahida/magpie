@@ -16947,25 +16947,6 @@ function quotaPastCycles(lines, now) {
 }
 const quotaCyclePicks = new Map(); // account -> recorded cycle's first reading
 const quotaCycleHolds = new Map(); // account and completed cycle -> its own estimates
-function quotaCycleHoldsOf(sub, picked) {
-  if (!sub.user || sub.from) return { windows: [], pending: false };
-  const key = usageAcctKey(sub) + "\0" + picked.id + "\0" + picked.end;
-  if (!quotaCycleHolds.has(key)) {
-    const entry = { windows: [], pending: true };
-    quotaCycleHolds.set(key, entry);
-    const args = new URLSearchParams({ provider: sub.provider, user: sub.user || "", from: new Date(picked.start).toISOString(), to: new Date(picked.end).toISOString() });
-    api("usage/quotas/history/holds?" + args).then((cards) => {
-      if (quotaCycleHolds.get(key) !== entry || !Array.isArray(cards)) return;
-      entry.windows = cards.flatMap((q) => q.windows || []);
-    }).catch(() => {}).finally(() => {
-      if (quotaCycleHolds.get(key) !== entry) return;
-      entry.pending = false;
-      if (quotaCyclePicks.get(usageAcctKey(sub)) === picked.id && quotaRange === "cycle") renderQuotas();
-    });
-  }
-  return quotaCycleHolds.get(key);
-}
-
 // One selection drives both the meters and the curve. A snapshot contains
 // only the fields history actually kept, never today's counts or holds.
 function quotaHistoryView(sub, lines = quotaLines(sub), now = Date.now()) {
@@ -16992,9 +16973,9 @@ function quotaHistoryCard(sub, { picked, shown }) {
     const base = { name: w.name, pool: w.pool, historyMissing: !last };
     if (!last) return base;
     // the server reckons a past whole for an account's own windows only
-    const est = w.pool || w.family ? null : estimates.windows.find((x) => x.name === w.name);
+    const est = estimates.windows.find((x) => x.usageCost?.window === name || !w.pool && !w.family && x.name === w.name);
     return { ...base, used: 100 - last.left, recordedAt: last.at,
-      holds: est?.holds, holdsWhy: est?.holdsWhy, holdsPending: estimates.pending,
+      holds: est?.holds, holdsWhy: est?.holdsWhy, holdsPending: estimates.pending, usageCost: est?.usageCost,
       resetsAt: new Date(Math.min(last.reset ?? picked.end, picked.end)).toISOString() };
   });
   const at = Math.max(...windows.filter((w) => !w.historyMissing).map((w) => w.recordedAt));
@@ -19059,6 +19040,8 @@ function quotaWindows(sub) {
     if (w.members) quota.title = tipLines(quota.title, poolTip(w));
     // how much of the window's time has gone by (fysly on X)
     if (!sub.history) elapsedMark(track, w, quota);
+    const cost = window.usageWindowCostLine?.(sub, w);
+    if (cost) quota.append(cost);
     windows.append(quota);
   }
   quotaFit.observe(windows);

@@ -13,6 +13,14 @@ import (
 // because the windows may have been sampled at different times.
 // A shorter window is its last observed cycle, not all its cycles added.
 func HistoricalWindowHolds(cards []provider.SubscriptionQuota, hist []provider.QuotaHistory, from, to time.Time) []provider.SubscriptionQuota {
+	return historicalWindowHolds(cards, hist, from, to, false)
+}
+
+func HistoricalWindowReport(cards []provider.SubscriptionQuota, hist []provider.QuotaHistory, from, to time.Time) []provider.SubscriptionQuota {
+	return historicalWindowHolds(cards, hist, from, to, true)
+}
+
+func historicalWindowHolds(cards []provider.SubscriptionQuota, hist []provider.QuotaHistory, from, to time.Time, report bool) []provider.SubscriptionQuota {
 	snapshots := []provider.SubscriptionQuota{}
 	for _, q := range cards {
 		if q.From != "" || q.User == "" {
@@ -23,11 +31,11 @@ func HistoricalWindowHolds(cards []provider.SubscriptionQuota, hist []provider.Q
 				continue
 			}
 			for _, w := range q.Windows {
-				if w.Pool != "" || w.Family != "" || w.Aside || w.Unlimited {
+				if w.Family != "" || w.Unlimited || w.Text || (w.Pool != "" || w.Aside) && !(report && w.PoolWindow()) {
 					continue
 				}
 				for _, l := range h.Lines {
-					if l.Name != w.Name {
+					if l.Name != w.LineName() {
 						continue
 					}
 					var last *provider.QuotaPoint
@@ -45,14 +53,14 @@ func HistoricalWindowHolds(cards []provider.SubscriptionQuota, hist []provider.Q
 					w.Span = last.ResetsAt.Sub(*last.Start)
 					// Balance stays: a card that tells one is never reckoned,
 					// now or for a past cycle.
-					snapshots = append(snapshots, provider.SubscriptionQuota{Provider: q.Provider, User: q.User, Balance: q.Balance, ReadAt: &last.At, Windows: []provider.QuotaWindow{w}})
+					snapshots = append(snapshots, provider.SubscriptionQuota{Provider: q.Provider, User: q.User, Plan: q.Plan, Balance: q.Balance, ReadAt: &last.At, Windows: []provider.QuotaWindow{w}})
 				}
 			}
 		}
 	}
 	snapshots = withRecordedWindowStarts(snapshots, hist, to)
 	since, ok := holdsSince(snapshots, to)
-	if !ok {
+	if !ok && !report {
 		return snapshots
 	}
 	// No later reading or call can change what this historical range held.
@@ -71,13 +79,19 @@ func HistoricalWindowHolds(cards []provider.SubscriptionQuota, hist []provider.Q
 		past = append(past, a)
 	}
 	s := readLogSnapshot()
-	return windowHolds(snapshots, to, s.firstOwn, apiPricer(), provider.UsageRenames(), provider.SamePlanAccounts(), dryRuns(snapshots, past, to), func(fn func(Record)) {
-		s.visit(since, func(r Record) {
-			if r.Time.Before(to) {
-				fn(r)
-			}
+	if ok {
+		snapshots = windowHolds(snapshots, to, s.firstOwn, apiPricer(), provider.UsageRenames(), provider.SamePlanAccounts(), dryRuns(snapshots, past, to), func(fn func(Record)) {
+			s.visit(since, func(r Record) {
+				if r.Time.Before(to) {
+					fn(r)
+				}
+			})
 		})
-	})
+	}
+	if report {
+		snapshots = windowUsageCost(snapshots, cards, past, s, to, true)
+	}
+	return snapshots
 }
 
 // An observed refill can begin a window later than reset minus span.

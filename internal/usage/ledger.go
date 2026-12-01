@@ -120,6 +120,10 @@ type Filter struct {
 	// switchable. Not Record.Via, which is the computer that forwarded the
 	// call (#542).
 	Through string
+	// PlanCost selects the report-only plan tariff. Window is the resolved
+	// scope of a quota window selected in the desktop Usage page.
+	PlanCost bool
+	Window   *ReportQuotaWindow
 }
 
 // SourceGateway and SourceSession are the two sources a request row is of,
@@ -214,13 +218,16 @@ func (f Filter) keepsRecord(r *Record, codexIdentity bool, subagent, parentAgent
 	if f.Agent != "" && ReportedAs(r.Agent) != f.Agent {
 		return false
 	}
-	if f.Provider != "" && r.Provider != f.Provider {
+	if f.Provider != "" && r.Provider != f.Provider && f.Window == nil {
 		return false
 	}
 	if f.Purpose != "" && PurposeOf(r.Kind) != f.Purpose {
 		return false
 	}
-	if f.Account != "" && r.Account() != f.Account {
+	if f.Window != nil && !f.Window.keeps(*r) {
+		return false
+	}
+	if f.Account != "" && r.Account() != f.Account && (f.Window == nil || !strings.EqualFold(reportAccount(*r), f.Account)) {
 		return false
 	}
 	if !f.computer(r) {
@@ -478,6 +485,9 @@ func ledgerMatched(since, until time.Time, f Filter, recs []Record, logs []sessi
 	// the rows here are what a reader compares a bill against
 	wires := settings.Load().Wires()
 	priceOf := Pricer()
+	if f.PlanCost {
+		priceOf = PlanReportPricer(Clock())
+	}
 	codexIdentities := sessions.CodexIdentities()
 	rows = make([]Row, 0, len(recs)+len(logs))
 	agents, providers = []string{}, []string{}

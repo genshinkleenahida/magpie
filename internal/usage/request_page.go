@@ -1020,6 +1020,13 @@ func queryPageOf(p Period, f Filter, offset, limit int, readSource func(sessions
 	// is kept for are of one day when midnight falls while it is worked out,
 	// and read in the reader's zone, whose days and hours the page shows.
 	now := Clock().In(f.loc())
+	if f.PlanCost || f.Window != nil {
+		// Report rows can depend on the individual account and quota
+		// scope. Reuse the raw log index and the existing ledger page
+		// projection without placing plan amounts in the priced index.
+		all := LedgerOfAt(p, Filter{PlanCost: f.PlanCost, Zone: f.Zone}, now)
+		return pageFromLedgerAt(p, f, offset, limit, all, now)
+	}
 	// A replacement reader remains useful to callers supplying synthetic logs.
 	if LogCalls != nil {
 		return pageFromLedgerAt(p, f, offset, limit, LedgerOfAt(p, Filter{}, now), now)

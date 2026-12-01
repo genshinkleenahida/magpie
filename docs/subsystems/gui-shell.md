@@ -68,6 +68,24 @@ animation frame against the natural height in both engines and five languages.
 
 ### Allowance card refreshes
 
+Usage has an API-equivalent and a plan-equivalent monetary view. The
+choice applies to the Usage overview, request list and allowance window
+subtotals. The desktop endpoints take an optional `costBasis=plan`.
+Requests opened from a window carry its account and model scope, plus the
+recorded boundaries as an RFC3339 range. The custom date picker then lets
+the reader refine those bounds. Window subtotals cover the local log and
+show incomplete or unpriced coverage alongside the amount.
+
+An account's plan editor saves its price and full allowance (with optional
+per-model values). A whole-window estimate can populate the allowance
+field, which remains editable until saved. The plan view weights each
+attributed request using the same listed prices and known included-usage
+multipliers as that estimate and allocates the corresponding fraction of
+the saved plan price. Calls whose plan coverage cannot be established are
+marked unpriced. Ordinary metered calls use their existing effective
+price. Plan pricing is read-only reporting. The gateway's cost limits and
+CSV exports use the effective API-price ledger.
+
 A card refresh applies only the requested account from the API's full
 card list. A whole-page read begun before that refresh completed keeps
 the newer card when its older response arrives; other cards still update,

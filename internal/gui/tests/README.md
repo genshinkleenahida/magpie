@@ -1,5 +1,11 @@
 # Dropdown browser regression
 
+`usage-plan-cost.test.cjs` opens Usage with a recorded allowance window,
+switches monetary basis by keyboard, and follows the window into Requests.
+It verifies the exact interval, account and provider along with the
+custom-time controls. The test runs with fixture APIs on Chromium and
+WebKit.
+
 `plugin-page-disclosure.test.cjs` checks a page's same-line disclosure of
 hooks and local services alongside API reads, before enabling and after
 the real switch request, in all five languages at 980px and 420px on

@@ -156,9 +156,16 @@ func usageUnread(rw http.ResponseWriter, err error) bool {
 }
 
 func usageRoutes(mux *http.ServeMux, w Windows) {
+	usagePlanRoutes(mux)
 	mux.HandleFunc("GET /api/usage", coldTurn(func(rw http.ResponseWriter, r *http.Request) {
 		// the days and hours of the reader's zone, which the page names
-		writeJSON(rw, usageState(periodOf(r.URL.Query().Get("period")), usageapi.ZoneOf(r)))
+		q := r.URL.Query()
+		p, zone := periodOf(q.Get("period")), usageapi.ZoneOf(r)
+		if q.Get("costBasis") == "plan" {
+			writeJSON(rw, usageapi.PlanPageIn(p, zone))
+			return
+		}
+		writeJSON(rw, usageState(p, zone))
 	}))
 	// the providers a deleted one's calls can be merged into: those there
 	// are now and shown, by name
@@ -238,7 +245,11 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		q := r.URL.Query()
 		offset, _ := strconv.Atoi(q.Get("offset"))
 		limit, _ := strconv.Atoi(q.Get("limit"))
-		l, err := usageapi.LedgerPageContext(r.Context(), periodOf(q.Get("period")), ledgerFilter(r), offset, limit)
+		f, ok := usageReportFilter(rw, r, true)
+		if !ok {
+			return
+		}
+		l, err := usageapi.LedgerPageContext(r.Context(), periodOf(q.Get("period")), f, offset, limit)
 		if usageUnread(rw, err) {
 			return
 		}
@@ -259,7 +270,11 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 	// the heatmap (#1369): the last 53 weeks a day each, of the requests the
 	// page's filters keep, read from the same index as the page
 	mux.HandleFunc("GET /api/usage/heatmap", coldTurn(func(rw http.ResponseWriter, r *http.Request) {
-		h, err := usage.HeatmapOfContext(r.Context(), ledgerFilter(r))
+		f, ok := usageReportFilter(rw, r, true)
+		if !ok {
+			return
+		}
+		h, err := usage.HeatmapOfContext(r.Context(), f)
 		if usageUnread(rw, err) {
 			return
 		}
@@ -293,7 +308,10 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		p := periodOf(q.Get("period"))
 		// one moment for the rows and the day in the file's name, the
 		// reader's day
-		f := ledgerFilter(r)
+		f, ok := usageReportFilter(rw, r, false)
+		if !ok {
+			return
+		}
 		now := usage.Clock().In(f.Zone)
 		rows := usage.LedgerOfAt(p, f, now).Rows
 		rw.Header().Set("Content-Type", "text/csv; charset=utf-8")
@@ -304,7 +322,10 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 	mux.HandleFunc("POST /api/usage/requests/export", func(rw http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		p := periodOf(q.Get("period"))
-		f := ledgerFilter(r)
+		f, ok := usageReportFilter(rw, r, false)
+		if !ok {
+			return
+		}
 		now := usage.Clock().In(f.Zone)
 		rows := usage.LedgerOfAt(p, f, now).Rows
 		var b bytes.Buffer
@@ -361,6 +382,7 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		qs = provider.WithWindowStarts(qs, usage.Clock())
 		// and how long each runs, for the table's columns (LotusDecoder on X)
 		qs = provider.WithWindowPeriods(qs)
+		qs = usage.WithWindowUsageCost(qs, usage.Clock())
 		// and which an account can't spend for another window used up,
 		// for the accounts' sum (#4791)
 		qs = provider.WithHeldWindows(qs, usage.Clock())
@@ -386,7 +408,10 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
 		provider.RefreshUsage(ctx, id, r.URL.Query().Get("user"))
-		writeJSON(rw, withTrayKinds(provider.WithHeldWindows(provider.WithWindowPeriods(provider.WithWindowStarts(usage.WithWindowHolds(provider.InProviderOrder(provider.WithCheckins(provider.Quotas(ctx))), usage.Clock()), usage.Clock())), usage.Clock())))
+		now := usage.Clock()
+		qs := provider.InProviderOrder(provider.WithCheckins(provider.Quotas(ctx)))
+		qs = provider.WithWindowPeriods(provider.WithWindowStarts(usage.WithWindowHolds(qs, now), now))
+		writeJSON(rw, withTrayKinds(provider.WithHeldWindows(usage.WithWindowUsageCost(qs, now), now)))
 	})
 	// WorkBuddy's daily check-in pressed now, from the Usage card, for
 	// each account not in yet today, as `magpie accounts checkin` does; the
@@ -510,7 +535,7 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 			return
 		}
 		hist := provider.QuotaHistories(now.Add(-45*24*time.Hour), args.Get("provider"), args.Get("user"))
-		writeJSON(rw, usage.HistoricalWindowHolds(provider.CachedCards(now), hist, from, to))
+		writeJSON(rw, usage.HistoricalWindowReport(provider.CachedCards(now), hist, from, to))
 	})
 	// spends one of a Codex account's rate-limit resets, which the page
 	// has asked the user about first: the one they chose (Credit, an id

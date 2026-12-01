@@ -2,6 +2,29 @@
 // app.js, whose helpers and state it shares, and before start.js shows the
 // first page.
 let usageHidOpen = false; // the hidden agents shown under their line
+let usageCostBasis = kept("usageCostBasis", "api") === "plan" ? "plan" : "api";
+const usageCostBasisQ = () => usageCostBasis === "plan" ? "&costBasis=plan" : "";
+const viewingPlanCost = () => usageCostBasis === "plan" && (usageTab === "usage" || usageTab === "requests");
+
+function renderUsageCostBasis() {
+  const b = $("#usageCostBasis");
+  b.hidden = usageTab !== "usage" && usageTab !== "requests";
+  b.textContent = t(viewingPlanCost() ? "Plan-equivalent cost" : "API-equivalent cost");
+  b.onclick = () => openProtoMenu(b, [
+    { v: "api", name: "API-equivalent cost", note: "" },
+    { v: "plan", name: "Plan-equivalent cost", note: "" },
+  ], usageCostBasis, (v) => {
+    if (v === usageCostBasis) return;
+    usageCostBasis = v;
+    keep("usageCostBasis", v);
+    if (quotas) renderQuotas();
+    if (usageTab === "requests" && ledReq) {
+      ledReq = null;
+      $("#ledReqPane").replaceChildren();
+    }
+    loadUsage().catch((e) => status(e.message, "err"));
+  }, "Cost basis", "sess-menu", "right");
+}
 
 // What was read back from the archive, by "<date>/<id>": the archive's
 // copy, or {busy} while it is read, or {error}.
@@ -202,14 +225,14 @@ async function loadUsage(asked) {
   renderUsageLoading();
   if (!asked) loadQuotas();
   const p = period, k = usageKey(), read = ++usageRead;
-  const next = await api("usage?period=" + encodeURIComponent(p) + usageZoneQ());
+  const next = await api("usage?period=" + encodeURIComponent(p) + usageZoneQ() + usageCostBasisQ());
   if (read !== usageRead || view !== "usage" || usageTab !== "usage" || period !== p) return;
   usage = next; usageFor = k;
   renderUsage();
 }
 // usageFor: the period and zone the figures on hand (usage) were read for
 let usageFor = "";
-const usageKey = () => period + usageZoneQ();
+const usageKey = () => period + usageZoneQ() + usageCostBasisQ();
 // A read past a moment shows as one: the refresh turns (on the Overview each
 // card's with it), and nothing on the page is taken out (jiabubu on Discord)
 const readingN = new WeakMap();
@@ -243,7 +266,7 @@ function renderPeriod(loading) {
   }
   // days of the reader's own (#1492): the last opt names them once picked,
   // and opens the range menu to pick them, or others
-  const range = periodDays(period);
+  const range = usagePeriodDays(period);
   // hours other than the 24 the preset has name the same chip
   const hours = PERIODS.some(([id]) => id === period) ? 0 : periodHours(period);
   const b = el("button", "opt range-opt" + (range || hours ? " on" : ""));
@@ -316,6 +339,17 @@ function pickPeriod(id) {
 }
 
 const dayKeyOf = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+// Recorded window bounds are kept as timestamps for the query. The
+// calendar shows their local minutes when the reader wants to adjust them.
+function usagePeriodDays(p) {
+  const days = periodDays(p);
+  if (days) return days;
+  const ends = p.split("..");
+  if (ends.length !== 2 || !ends.every((s) => s.endsWith("Z") && Number.isFinite(Date.parse(s)))) return null;
+  const [a, b] = ends.map((s) => new Date(s));
+  const minute = (d) => [d.getHours(), d.getMinutes()].map((n) => String(n).padStart(2, "0")).join(":");
+  return { from: dayKeyOf(a), to: dayKeyOf(b), fromAt: minute(a), toAt: minute(b) };
+}
 // rangeName says picked days short: "Oct 1 – Oct 7", the year only when it
 // isn't this one, one day alone as itself, and the minutes an end names
 // after its day: "Oct 1 09:30 – 18:00" within one day
@@ -614,8 +648,8 @@ function costHead(c, note, title) {
   cost.title = "";
   if (!c && !note) return;
   if (c) cost.append(el("b", "", c));
-  cost.append(el("span", note ? "unpriced" : "", note || t("effective prices")));
-  cost.title = title;
+  cost.append(el("span", note ? "unpriced" : "", note || t(viewingPlanCost() ? "Plan-equivalent cost" : "effective prices")));
+  cost.title = viewingPlanCost() ? t("Estimated from saved plan prices and allowances") + (note ? " · " + note : "") : title;
 }
 // a request magpie sent a provider by itself to test it (SourceProbe)
 const probeWhy = () => t("magpie sent this itself to test the provider (Test, Detect APIs or a model list), not for an agent. It is not counted in any total.");
@@ -1007,6 +1041,158 @@ function holdsLine(h, prov) {
     t("A heavier model fills a window sooner: this holds for the models used so far"),
   ].join("\n");
   return line;
+}
+
+function quotaCycleHoldsOf(sub, picked) {
+  if (!sub.user || sub.from) return { windows: [], pending: false };
+  const key = usageAcctKey(sub) + "\0" + picked.id + "\0" + picked.end;
+  if (!quotaCycleHolds.has(key)) {
+    const entry = { windows: [], pending: true };
+    quotaCycleHolds.set(key, entry);
+    const args = new URLSearchParams({ provider: sub.provider, user: sub.user || "", from: new Date(picked.start).toISOString(), to: new Date(picked.end).toISOString() });
+    api("usage/quotas/history/holds?" + args).then((cards) => {
+      if (quotaCycleHolds.get(key) !== entry || !Array.isArray(cards)) return;
+      entry.windows = cards.flatMap((q) => q.windows || []);
+    }).catch(() => {}).finally(() => {
+      if (quotaCycleHolds.get(key) !== entry) return;
+      entry.pending = false;
+      if (quotaCyclePicks.get(usageAcctKey(sub)) === picked.id && quotaRange === "cycle") renderQuotas();
+    });
+  }
+  return quotaCycleHolds.get(key);
+}
+
+window.usageWindowCostLine = (sub, w) => {
+  const used = w.usageCost;
+  if (!used || !sub.user || sub.from) return null;
+  const amount = used[usageCostBasis];
+  const missing = used.partial || amount.unpriced > 0;
+  const cost = !amount.priced && missing ? "—" : fmtCost({ cost: amount.cost }, sub.provider) || ledMoney(0, sub.provider);
+  const line = el("button", "text quota-window-cost", t("Window cost {cost}", { cost }));
+  line.type = "button";
+  line.setAttribute("aria-label", t("View requests in this window") + " · " + line.textContent);
+  if (missing) line.append(el("span", "unpriced", " · " + t("Partial usage")));
+  line.title = [t("View requests in this window"), used.partial ? t("Some of this window is outside the recorded history") : "",
+    amount.unpriced ? unpricedCalls(amount.unpriced) : ""].filter(Boolean).join("\n");
+  line.onclick = (e) => {
+    e.stopPropagation();
+    ledLeave();
+    ledReq = null;
+    ledOffset = 0;
+    ledPurpose = ledAgent = ledCallerKey = ledQuery = ledModel = ledComputer = ledDay = ledVia = "";
+    ledFailed = ledRetried = false;
+    $("#ledQ").value = "";
+    ledProvider = sub.provider;
+    ledAccount = sub.user;
+    ledQuotaWindow = used.window;
+    ledLent.add("provider").add("quotaWindow");
+    period = used.from + ".." + used.to;
+    usageTab = "requests";
+    ledger = null;
+    show("usage");
+  };
+  return line;
+};
+
+async function editUsagePlan(sub) {
+  const scope = { provider: sub.provider, account: sub.user };
+  let saved;
+  try { ({ plan: saved } = await api("usage/plan?" + new URLSearchParams(scope))); }
+  catch (e) { status(e.message, "err"); return; }
+  const ed = el("form", "editor price-ask");
+  ed.append(el("div", "ehead", t("Set plan price and allowance")));
+  const numberField = (key, label, value, required) => {
+    const field = el("label", "mpart", t(label));
+    const i = input(value == null ? "" : String(value));
+    i.name = key;
+    i.type = "number";
+    i.min = "0";
+    i.step = "any";
+    i.required = required;
+    field.append(i);
+    return [field, i];
+  };
+  const termField = (key, label, value) => {
+    const field = el("label", "mpart", t(label));
+    const select = el("select", "");
+    select.name = key;
+    for (const [id, name] of [["week", "Per week"], ["month", "Per billing month"]]) {
+      const option = el("option", "", t(name));
+      option.value = id;
+      select.append(option);
+    }
+    select.value = value;
+    field.append(select);
+    return [field, select];
+  };
+  const [priceField, price] = numberField("price", "Plan price (USD)", saved?.price, true);
+  const [priceTerm, pricePer] = termField("pricePer", "Price period", saved?.pricePer || "month");
+  const [quotaField, quota] = numberField("quota", "Full allowance (API-equivalent USD)", saved?.quota, false);
+  const [quotaTerm, quotaPer] = termField("quotaPer", "Allowance period", saved?.quotaPer || "week");
+  const modelsLabel = el("label", "field", t("Model allowances (model=amount, one per line)"));
+  const models = el("textarea", "");
+  models.name = "models";
+  models.rows = 3;
+  models.value = Object.entries(saved?.models || {}).map(([model, n]) => model + "=" + n).join("\n");
+  models.oninput = () => models.setCustomValidity("");
+  modelsLabel.append(models);
+  ed.append(priceField, priceTerm, quotaField, quotaTerm, modelsLabel);
+  const estimates = sub.windows.filter((w) => w.holds?.priced && w.holds.cost > 0 && (w.trayKind === "7d" || w.trayKind === "month" || w.period >= 6 * 86400));
+  for (const w of estimates) {
+    const use = el("button", "text", t("Use {window} estimate", { window: winName(w) }));
+    use.type = "button";
+    use.onclick = () => {
+      quota.value = String(Math.round(w.holds.cost * 100) / 100);
+      quotaPer.value = w.trayKind === "month" || w.period > 14 * 86400 ? "month" : "week";
+    };
+    ed.append(use);
+  }
+  const bad = el("p", "hint price-ask-bad");
+  bad.setAttribute("role", "status");
+  const bar = el("div", "bar");
+  const send = async (plan) => {
+    try {
+      await api("usage/plan", { ...scope, plan });
+      closeConfirmAsk();
+      quotaCycleHolds.clear();
+      await loadQuotas();
+      await loadUsage();
+    } catch (e) { bad.textContent = e.message; }
+  };
+  if (saved) {
+    const clear = el("button", "text", t("Restore default"));
+    clear.type = "button";
+    clear.onclick = () => send(null);
+    bar.append(clear);
+  }
+  const cancel = el("button", "text", t("Cancel"));
+  cancel.type = "button";
+  cancel.onclick = closeConfirmAsk;
+  const save = el("button", "text primary", t("Save"));
+  save.type = "submit";
+  ed.onsubmit = async (e) => {
+    e.preventDefault();
+    const overrides = Object.create(null);
+    for (const line of models.value.split("\n").map((s) => s.trim()).filter(Boolean)) {
+      const i = line.lastIndexOf("=");
+      const model = line.slice(0, i).trim();
+      const n = Number(line.slice(i + 1));
+      if (i < 1 || !model || !Number.isFinite(n) || n <= 0 || overrides[model] != null) {
+        models.setCustomValidity(t("Enter a positive allowance for each model"));
+        return models.reportValidity();
+      }
+      overrides[model] = n;
+    }
+    save.disabled = true;
+    await send({ price: price.valueAsNumber, pricePer: pricePer.value, quota: Number(quota.value), quotaPer: quotaPer.value, models: overrides });
+    save.disabled = false;
+  };
+  bar.append(el("span", "grow"), cancel, save);
+  ed.append(bad, bar);
+  confirmAsk = ed;
+  openModal(ed);
+  $("#modal").classList.add("lib");
+  price.focus(NO_SCROLL);
 }
 
 // holdsWhy: why a whole isn't told (provider.Holds*); one not listed says nothing.
@@ -1674,6 +1860,8 @@ function quotaCardMenu(target, card, subs, from) {
       : [{ name: who && subs.length > 1 ? "Hide this account from Overview" : "Hide from Overview", icon: EYE_OFF, run: () => hideQuotaCards(of.flatMap(cardHideKeys), true) }]),
     // a plan's card showing its key's balance: the balance alone
     ...(one?.balanceCard && !peeked.length ? [{ name: "Hide its balance from Overview", icon: EYE_OFF, run: () => hideQuotaCards([one.balanceCard + "|balance"], true) }] : []),
+    ...(one?.user && !one.from && one.windows?.some((w) => w.resetsAt) ?
+      [{ name: "Set plan price and allowance", icon: PRICE_TAG, run: () => editUsagePlan(one) }] : []),
     ...rows,
     // the ones hidden already, from the menu that hid them
     ...(others ? [{ name: t("Show {n} Hidden", { n: others }), literal: true, icon: EYE, sep: true, run: (e) => openHidden(e, "quotaHid", () => { quotaHidOpen = true; renderQuotaHid(); }) }] : []),
@@ -1926,6 +2114,7 @@ async function hideQuotaCards(keys, hide) {
 let ledger = null; // the page shown: { rows, offset, total, agents, …totals }
 let ledgerWant = ""; // the ledParams it was read with
 let ledOffset = 0, ledPurpose = "", ledAgent = "", ledProvider = "", ledAccount = "", ledCallerKey = "", ledFailed = false, ledRetried = false, ledQuery = "", ledModel = "", ledRoute = 0, ledComputer = "", ledDay = "", ledVia = "";
+let ledQuotaWindow = "";
 
 const LED_PAGE = 100;
 // Remember the chart metric; start each app load split by model.
@@ -1957,19 +2146,21 @@ const LED_UNLEND = {
   purpose: () => { ledPurpose = ""; },
   computer: () => { ledComputer = ""; },
   via: () => { ledVia = ""; },
+  quotaWindow: () => { ledQuotaWindow = ""; ledAccount = ""; },
 };
 // the reader picked this filter themselves: it stays
 const ledOwn = (k) => ledLent.delete(k);
 
 let ledRouteInfo = null, ledBeforeRoute = null;
 window.openUsageRoute = (route) => {
-  if (!ledBeforeRoute) ledBeforeRoute = { period, ledOffset, ledPurpose, ledAgent, ledProvider, ledAccount, ledCallerKey, ledFailed, ledRetried, ledQuery, ledModel, ledComputer, ledDay, ledVia, lent: [...ledLent] };
+  if (!ledBeforeRoute) ledBeforeRoute = { period, ledOffset, ledPurpose, ledAgent, ledProvider, ledAccount, ledCallerKey, ledFailed, ledRetried, ledQuery, ledModel, ledComputer, ledDay, ledVia, ledQuotaWindow, lent: [...ledLent] };
   ledRoute = route.id;
   ledRouteInfo = route;
   ledReq = null;
   ledOffset = 0; ledPurpose = ""; ledAgent = ""; ledProvider = ""; ledAccount = ""; ledCallerKey = ""; ledFailed = false; ledRetried = false; ledQuery = ""; ledModel = ""; ledComputer = ""; ledVia = "";
   ledDay = "";
   ledLent.clear();
+  ledQuotaWindow = "";
   $("#ledQ").value = "";
   period = "all";
   usageTab = "requests";
@@ -2003,7 +2194,7 @@ window.openUsageMCP = (p) => {
 function ledRouteOff() {
   ledRoute = 0; ledRouteInfo = null;
   if (ledBeforeRoute) {
-    ({ period, ledOffset, ledPurpose = "", ledAgent, ledProvider, ledAccount = "", ledCallerKey, ledFailed, ledRetried = false, ledQuery, ledModel, ledComputer = "", ledDay = "", ledVia = "" } = ledBeforeRoute);
+    ({ period, ledOffset, ledPurpose = "", ledAgent, ledProvider, ledAccount = "", ledCallerKey, ledFailed, ledRetried = false, ledQuery, ledModel, ledComputer = "", ledDay = "", ledVia = "", ledQuotaWindow = "" } = ledBeforeRoute);
     ledLent.clear();
     for (const k of ledBeforeRoute.lent || []) ledLent.add(k);
   }
@@ -2033,6 +2224,8 @@ function ledLeave(away) {
 
 function ledParams(extra) {
   const q = new URLSearchParams({ period });
+  if (usageCostBasis === "plan") q.set("costBasis", "plan");
+  if (ledQuotaWindow) q.set("quotaWindow", ledQuotaWindow);
   if (usageZone()) q.set("tz", usageZone());
   if (ledDay) q.set("day", ledDay);
   if (ledAgent) q.set("agent", ledAgent);
@@ -3823,9 +4016,9 @@ function renderLedger() {
   const callers = l.callerKeys || [];
   const providers = l.providers || [];
   const missingAgent = ledAgent && !l.agents.some((a) => a.id === ledAgent);
-  const missingProvider = ledProvider && !providers.some((p) => p.id === ledProvider);
+  const missingProvider = !ledQuotaWindow && ledProvider && !providers.some((p) => p.id === ledProvider);
   const accounts = l.accounts || [];
-  const missingAccount = ledAccount && !accounts.some((a) => a.id === ledAccount);
+  const missingAccount = !ledQuotaWindow && ledAccount && !accounts.some((a) => a.id === ledAccount);
   // "none": the calls no gateway key made, a choice beside the keys when
   // there are such calls, so one key's are told from the rest (#2521)
   const noKey = callers.length > 0 && (ledCallerKey === "none" || (l.by?.callerKey || []).some((s) => s.id === "none"));
@@ -3856,12 +4049,12 @@ function renderLedger() {
   $("#ledPurpose").title = t("Purpose");
   sessPick($("#ledComputer"), "All computers", ledComputer, computers, "Computer", (v) => { ledComputer = v; ledOwn("computer"); ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); });
   sessPick($("#ledAgent"), "All agents", ledAgent, l.agents.map((a) => ({ v: a.id, name: a.name, note: "", icon: a.icon || "generic" })), "Agent", (v) => { ledAgent = v; ledOwn("agent"); ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); });
-  provCombo("provPick", $("#ledProvider"), { items: providers.map((p) => ({ id: p.id, name: t(p.name), icon: p.icon, note: p.deleted ? t("Deleted {date}", { date: new Date(p.deleted).toLocaleDateString(intlLang(), { year: "numeric", month: "short", day: "numeric" }) }) : "" })), value: ledProvider, all: "All providers", head: "Provider", pick: (v) => { ledProvider = v; ledOwn("provider"); ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); } });
+  provCombo("provPick", $("#ledProvider"), { items: providers.map((p) => ({ id: p.id, name: t(p.name), icon: p.icon, note: p.deleted ? t("Deleted {date}", { date: new Date(p.deleted).toLocaleDateString(intlLang(), { year: "numeric", month: "short", day: "numeric" }) }) : "" })), value: ledProvider, all: "All providers", head: "Provider", pick: (v) => { if (ledQuotaWindow) LED_UNLEND.quotaWindow(); ledProvider = v; ledOwn("provider"); ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); } });
   ledProviderMore(providers.find((p) => p.id === ledProvider));
   // a model beside the provider (OHHHHHH05 on X): the models the other filters keep, by tokens;
   // the page's totals, cells and chart are then that model's, gateway and session-log calls alike
   sessPick($("#ledModel"), "All models", ledModel, (l.by?.model || []).filter((s) => s.id).map((s) => ({ v: s.id, name: s.id, note: t("{n} tokens", { n: fmtN(allTokens(s)) }) })), "Model", (v) => { ledModel = v; ledQuery = ""; $("#ledQ").value = ""; ledOwn("model"); ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); });
-  sessPick($("#ledAccount"), "All accounts", ledAccount, accounts.map((a) => ({ v: a.id, name: a.name || a.id, note: [a.name && a.id, ...(a.providers || []).map((p) => t(p))].filter(Boolean).join(" · ") })), "Account", (v) => { ledAccount = v; ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); });
+  sessPick($("#ledAccount"), "All accounts", ledAccount, accounts.map((a) => ({ v: a.id, name: a.name || a.id, note: [a.name && a.id, ...(a.providers || []).map((p) => t(p))].filter(Boolean).join(" · ") })), "Account", (v) => { ledQuotaWindow = ""; ledOwn("quotaWindow"); ledAccount = v; ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); });
   sessPick($("#ledKey"), "All gateway keys", ledCallerKey, callers.map((k) => ({
     v: k.id, name: k.name, note: "",
   })).concat(noKey ? [{ v: "none", name: t("No gateway key"), note: "" }] : []), "Gateway keys", (v) => { ledCallerKey = v; ledOwn("callerKey"); ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); });
@@ -4485,6 +4678,7 @@ function renderUsageTab() {
     seg.append(b);
   }
   slide(seg, "usageTab");
+  renderUsageCostBasis();
   const on = usageTab === "sessions";
   // the Context tab has its own range, in its pane
   $("#period").hidden = on || usageTab === "context";
@@ -5871,7 +6065,7 @@ function refreshUsage(now = false) {
         else if (usage && performance.now() - quotasAsked > 60e3) { quotasAsked = performance.now(); loadQuotas(); }
         if (usage) {
           const p = period, k = usageKey(), read = ++usageRead;
-          const u = await api("usage?period=" + encodeURIComponent(p) + usageZoneQ());
+          const u = await api("usage?period=" + encodeURIComponent(p) + usageZoneQ() + usageCostBasisQ());
           if (read === usageRead && view === "usage" && usageTab === "usage" && p === period) {
             usageFor = k;
             if (JSON.stringify(u) !== JSON.stringify(usage)) { usage = u; renderUsage(); }

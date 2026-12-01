@@ -21,6 +21,9 @@ const rangeMinute = "2006-01-02T15:04"
 // rangeEnd reads one end of a picked range in loc: when it begins and
 // whether it named its minute.
 func rangeEnd(s string, loc *time.Location) (at time.Time, timed bool, ok bool) {
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t, true, true
+	}
 	if t, err := time.ParseInLocation(time.DateOnly, s, loc); err == nil {
 		return t, false, true
 	}
@@ -30,10 +33,17 @@ func rangeEnd(s string, loc *time.Location) (at time.Time, timed bool, ok bool) 
 	return time.Time{}, false, false
 }
 
-// RangeOf is the period from one date (YYYY-MM-DD), or one minute of a date
-// (YYYY-MM-DDTHH:MM), to another, in either order; ok is false when either
-// is neither, or when the two are the same minute.
+// RangeOf joins calendar bounds picked in Usage, or two exact timestamps
+// from a recorded allowance window. Exact bounds keep their precision.
 func RangeOf(from, to string) (Period, bool) {
+	first, firstErr := time.Parse(time.RFC3339Nano, from)
+	last, lastErr := time.Parse(time.RFC3339Nano, to)
+	if firstErr == nil || lastErr == nil {
+		if firstErr != nil || lastErr != nil || !first.Before(last) {
+			return "", false
+		}
+		return Period(first.UTC().Format(time.RFC3339Nano) + rangeSep + last.UTC().Format(time.RFC3339Nano)), true
+	}
 	a, ta, ok1 := rangeEnd(from, time.UTC)
 	b, tb, ok2 := rangeEnd(to, time.UTC)
 	if !ok1 || !ok2 {

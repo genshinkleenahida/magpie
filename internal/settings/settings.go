@@ -70,7 +70,9 @@ const (
 
 // Settings is what the user chose. "" and "system" both mean "follow the OS".
 type Settings struct {
-	Theme string `json:"theme,omitempty"` // system | light | dark
+	// UsagePlanPrices is a report-only tariff, keyed by UsagePlanKey.
+	UsagePlanPrices map[string]UsagePlanPrice `json:"usagePlanPrices,omitempty"`
+	Theme           string                    `json:"theme,omitempty"` // system | light | dark
 	// Colorblind switches chart series (--c1…--c7) to an Okabe–Ito palette
 	// and gives each quota curve window, and its legend key, a dash of its
 	// own (#2073).
@@ -2584,6 +2586,13 @@ func SavedAddr() string {
 // consent and which agents' sessions may be read.
 func Save(s Settings) error {
 	defer lockFile()()
+	cur, err := loadChecked()
+	if err != nil {
+		return err
+	}
+	// Plan settings have their own editor and may have been saved since
+	// the Settings page was opened.
+	s.UsagePlanPrices = cur.UsagePlanPrices
 	return save(s, false)
 }
 

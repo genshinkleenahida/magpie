@@ -1240,7 +1240,10 @@ func summarize(p Period, now time.Time, recs []Record) Summary {
 }
 
 func summarizeFrom(p Period, now time.Time, first time.Time, historicalKeys map[string]bool, read func(func(Record))) Summary {
-	u := newSummaryRun(p, now, first, historicalKeys)
+	return summarizeRun(newSummaryRun(p, now, first, historicalKeys), read)
+}
+
+func summarizeRun(u *summaryRun, read func(func(Record))) Summary {
 	hosts := newSummaryHosts()
 	u.read(read, func(r Record) { hosts.note(r, u.since) })
 	keyed := u.keying(hosts)

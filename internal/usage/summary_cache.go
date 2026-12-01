@@ -65,6 +65,19 @@ func SummarizeTopIn(p Period, n int, zone *time.Location) Summary {
 	return topSummary(p, Clock().In(zone), n)
 }
 
+// SummarizePlanIn reads the same indexed records with the current report
+// tariff. Its totals are independent of the effective-price summaries.
+func SummarizePlanIn(p Period, n int, zone *time.Location) Summary {
+	if zone == nil {
+		zone = Zone("")
+	}
+	now := Clock().In(zone)
+	snapshot := readLogSnapshot()
+	run := newSummaryRun(p.shown(), now, snapshot.first, snapshot.keyProviders)
+	run.priceOf = PlanReportPricer(now)
+	return topOf(summarizeRun(run, func(fn func(Record)) { snapshot.visit(run.from, fn) }), n)
+}
+
 func topSummary(p Period, now time.Time, n int) Summary {
 	p = p.shown()
 	snapshot := readLogSnapshot()

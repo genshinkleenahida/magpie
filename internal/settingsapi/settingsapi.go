@@ -384,6 +384,7 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.RequestArchiveLocal, in.RequestArchiveLocalMB = cur.RequestArchiveLocal, cur.RequestArchiveLocalMB
 	// used or left is the Usage page's toggle as much as Settings', set on its own
 	in.QuotaLeft = cur.QuotaLeft
+	in.UsagePlanPrices = cur.UsagePlanPrices
 	in.QuotaReads = cur.QuotaReads           // set on its own (quota-reads)
 	in.SearchAll = cur.SearchAll             // set on its own (search-all)
 	in.SearchCount = cur.SearchCount         // and so is this (search-count)
